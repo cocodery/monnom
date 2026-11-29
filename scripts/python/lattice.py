@@ -279,4 +279,5 @@ def main():
     print("%d nodes, %d edges, %d units" % (len(names), len(edges), len(units)))
 
 
-main()
+if __name__ == "__main__":
+    main()
