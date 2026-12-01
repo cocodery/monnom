@@ -250,22 +250,30 @@ class Lattice:
         print()
         print("## " + title)
         print()
+        # "<mode> step faster" compares a configuration with the one before
+        # it on the path, "<mode> faster" with base; positive is faster
         header = ["step", "change", "config"]
         for m in self.modes:
-            header += ["%s s" % m, "%s x" % m]
+            header += ["%s s" % m, "%s x" % m, "%s step faster" % m]
         header += ["%s faster" % m for m in others]
-        rows, prev = [], None
+        rows, prev, prev_times = [], None, None
         for i, n in enumerate(path):
             times = [self.time(n, m) for m in self.modes]
             cells = [str(i), self.change(prev, n) if prev else "start", n]
-            for t in times:
+            for k, t in enumerate(times):
                 cells += ["%.3f" % t, "%.2f" % (t / self.baseline)] if t \
                     else ["n/a", "n/a"]
+                if prev_times is None:
+                    cells.append("")
+                elif t and prev_times[k]:
+                    cells.append("%+.1f%%" % (100 * (1 - t / prev_times[k])))
+                else:
+                    cells.append("n/a")
             for t in times[1:]:
                 cells.append("%+.1f%%" % (100 * (1 - t / times[0]))
                              if t and times[0] else "n/a")
             rows.append(cells)
-            prev = n
+            prev, prev_times = n, times
         markdown_table(header, rows, [True, False, False]
                        + [True] * (len(header) - 3))
         print()
