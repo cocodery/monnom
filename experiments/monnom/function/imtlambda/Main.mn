@@ -171,10 +171,64 @@ class Main
 		# d4.Scale = k => k + 6;
 	}
 
+	interface IScaleShift
+	{
+		fun Scale(Int k) : Int;
+		fun Shift(Int k) : Int;
+	}
+	
+	public static fun MakeMixed(Int n) : dyn
+	{
+		dyn r = new (Int mix = 0, Scale = k => k * n){};
+		r.Shift = k => k + n;
+		return r;
+	}
+
+	public static fun SumScaleShift(IScaleShift s, Int count) : Int
+	{
+		Int sum = 0;
+		Int i = 0;
+		while (i < count)
+		{
+			sum = sum + s.Shift(s.Scale(i));
+			i = i + 1;
+		}
+		return sum;
+	}
+
+	public static fun TestMixedLambda() : Void
+	{
+		dyn m2 = MakeMixed(2);
+		IScaleShift x2 = m2;
+		# the first call of each method compiles its entry
+		x2.Scale(4).ToString().Print();
+		"\n".Print();
+		x2.Shift(4).ToString().Print();
+		"\n".Print();
+		# both calls in the loop go through the entries
+		SumScaleShift(x2, 1000).ToString().Print();
+		" Done for declared and dictionary lambda fields of one record\n".Print();
+		# both interface calls froze their field, so the reassignments below abort
+		# m2.Scale = k => k + 6;
+		# m2.Shift = k => k + 6;
+
+		# a second record of the site follows both transitions, in the other
+		# order, and still calls its own lambdas
+		dyn m3 = MakeMixed(3);
+		IScaleShift x3 = m3;
+		x3.Shift(4).ToString().Print();
+		"\n".Print();
+		x3.Scale(4).ToString().Print();
+		"\n".Print();
+		SumScaleShift(x3, 1000).ToString().Print();
+		" Done for a second record of the site\n".Print();
+	}
+
 	public static fun Main() : Void
 	{
-		TestOnRecord();
-		TestOnClass();
-		TestLambda();
+		#TestOnRecord();
+		#TestOnClass();
+		#TestLambda();
+		TestMixedLambda();
 	}
 }

@@ -17,7 +17,6 @@
 #include "ObjectHeader.h"
 #include "RTCast.h"
 #include "RTCompileConfig.h"
-#include "RTOutput.h"
 #include "RTVTable.h"
 #include "RecordHeader.h"
 #include "RefValueHeader.h"
@@ -105,6 +104,9 @@ static CallTagTarget MakeCallTagTarget(const NomRecord *nomRecord,
 void SetCallTagTarget(const NomRecord *nomRecord,
                       const NomInterfaceCallTag *callTag, uint64_t kind,
                       uint64_t addr) {
+  // set the target for a call-tag in the record's IMT entry function
+  // only record the address of record methods
+  // as lambdas might change per record
   auto &cache = CallTagTargetCache();
   if (cache.count({nomRecord, callTag}) != 0) {
     return; // already set
@@ -185,63 +187,11 @@ static Value *GenerateMethodCall(NomBuilder &builder, Function *fun,
   return EnsurePackedUnpacked(builder, callResult, REFTYPE);
 }
 
-static Value *GenerateLambdaFieldCall(NomBuilder &builder, Function *fun,
-                                      NomRecord *nomRecord, Value **varargs,
-                                      const NomInterfaceCallTag *callTag,
-                                      const CallTagTarget &target) {
+static Value *GenerateLambdaCall(NomBuilder &builder, Function *fun,
+                                 Value **varargs,
+                                 const NomInterfaceCallTag *callTag,
+                                 Value *lambda) {
   auto method = callTag->GetMethod();
-  auto receiver = builder->CreatePointerCast(varargs[0], REFTYPE);
-
-  // unreachable: an object only reaches this branch after the record
-  // call-tag's dispatch found a lambda in the field and froze it. Its
-  // dispatch would abort with the same message
-  BasicBlock *fallbackBlock = RTOutput_Fail::GenerateFailOutputBlock(
-      builder, "Tried to load invokable value from field, "
-               "but value has no lambda method!");
-  BasicBlock *checkBlock = BasicBlock::Create(LLVMCONTEXT, "checkLambda", fun);
-  BasicBlock *isRefValueBlock =
-      BasicBlock::Create(LLVMCONTEXT, "lambdaIsRefValue", fun);
-  BasicBlock *callBlock = BasicBlock::Create(LLVMCONTEXT, "callLambda", fun);
-
-  Value *fieldValue = nullptr;
-  if (target.kind == DispatchTargetKind::Field) {
-    auto index = target.field->Index;
-    fieldValue = RecordHeader::GenerateReadField(builder, receiver, index,
-                                                 nomRecord->Fields.size());
-    builder->CreateBr(checkBlock);
-  } else {
-    BasicBlock *lookupBlock =
-        BasicBlock::Create(LLVMCONTEXT, "dictLookup", fun);
-    auto name = MakeUInt(
-        64, NomNameRepository::Instance().GetNameID(method->GetName()));
-    // reading the dictionary pointer does not create a missing dictionary
-    auto dict = RecordHeader::GenerateReadStructDictionary(builder, receiver);
-    builder->CreateCondBr(builder->CreateIsNull(dict), fallbackBlock,
-                          lookupBlock, GetLikelySecondBranchMetadata());
-
-    builder->SetInsertPoint(lookupBlock);
-    fieldValue = InstanceDictionary::GenerateLookup(builder, dict, name);
-    builder->CreateCondBr(builder->CreateIsNull(fieldValue), fallbackBlock,
-                          checkBlock, GetLikelySecondBranchMetadata());
-  }
-
-  builder->SetInsertPoint(checkBlock);
-  auto fieldValueAsInt = builder->CreatePtrToInt(fieldValue, INTTYPE);
-  auto isRefValue = builder->CreateAnd(
-      builder->CreateICmpEQ(
-          builder->CreateAnd(fieldValueAsInt, MakeIntLike(fieldValueAsInt, 3)),
-          MakeIntLike(fieldValueAsInt, 0)),
-      builder->CreateICmpNE(fieldValueAsInt, MakeIntLike(fieldValueAsInt, 0)));
-  builder->CreateCondBr(isRefValue, isRefValueBlock, fallbackBlock,
-                        GetLikelyFirstBranchMetadata());
-
-  builder->SetInsertPoint(isRefValueBlock);
-  auto hasLambda = RTVTable::GenerateHasRawInvoke(
-      builder, RefValueHeader::GenerateReadVTablePointer(builder, fieldValue));
-  builder->CreateCondBr(hasLambda, callBlock, fallbackBlock,
-                        GetLikelyFirstBranchMetadata());
-
-  builder->SetInsertPoint(callBlock);
   auto lambdaArgs = makealloca(Value *, 2 + RTConfig_NumberOfVarargsArguments);
   for (decltype(RTConfig_NumberOfVarargsArguments) i = 0;
        i <= RTConfig_NumberOfVarargsArguments; i++) {
@@ -283,11 +233,11 @@ static Value *GenerateLambdaFieldCall(NomBuilder &builder, Function *fun,
 
   Value *callee = nullptr;
   if (NomLambdaOptimizationLevel > 0) {
-    callee = RefValueHeader::GenerateReadRawInvoke(builder, fieldValue);
-    lambdaArgs[1] = builder->CreatePointerCast(fieldValue, POINTERTYPE);
+    callee = RefValueHeader::GenerateReadRawInvoke(builder, lambda);
+    lambdaArgs[1] = builder->CreatePointerCast(lambda, POINTERTYPE);
   } else {
     auto findFun = RTVTable::GetFindInvokeDispatcherFunction(*fun->getParent());
-    auto dpair = builder->CreateCall(findFun, {fieldValue});
+    auto dpair = builder->CreateCall(findFun, {lambda});
     dpair->setCallingConv(findFun->getCallingConv());
     callee = builder->CreateExtractValue(dpair, {0});
     lambdaArgs[1] = builder->CreatePointerCast(
@@ -304,6 +254,27 @@ static Value *GenerateLambdaFieldCall(NomBuilder &builder, Function *fun,
       "lambda_" + method->GetName());
   callResult->setCallingConv(NOMCC);
   return EnsurePackedUnpacked(builder, callResult, REFTYPE);
+}
+
+static Value *GenerateFieldLambdaCall(NomBuilder &builder, Function *fun,
+                                      NomRecord *nomRecord, Value **varargs,
+                                      const NomInterfaceCallTag *callTag,
+                                      const CallTagTarget &target) {
+  auto receiver = builder->CreatePointerCast(varargs[0], REFTYPE);
+  auto lambda = RecordHeader::GenerateReadField(
+      builder, receiver, target.field->Index, nomRecord->Fields.size());
+  return GenerateLambdaCall(builder, fun, varargs, callTag, lambda);
+}
+
+static Value *GenerateDictLambdaCall(NomBuilder &builder, Function *fun,
+                                     Value **varargs,
+                                     const NomInterfaceCallTag *callTag) {
+  auto receiver = builder->CreatePointerCast(varargs[0], REFTYPE);
+  auto name = MakeUInt(64, NomNameRepository::Instance().GetNameID(
+                               callTag->GetMethod()->GetName()));
+  auto dict = RecordHeader::GenerateReadStructDictionary(builder, receiver);
+  auto lambda = InstanceDictionary::GenerateLookup(builder, dict, name);
+  return GenerateLambdaCall(builder, fun, varargs, callTag, lambda);
 }
 
 static void
@@ -328,12 +299,18 @@ GenerateCallTagBranch(NomBuilder &builder, Function *fun, NomRecord *nomRecord,
   builder->SetInsertPoint(callBlock);
 
   Value *actualResult = nullptr;
-  if (target.kind == DispatchTargetKind::Method) {
+  switch (target.kind) {
+  case DispatchTargetKind::Method:
     actualResult =
         GenerateMethodCall(builder, fun, nomRecord, varargs, callTag, target);
-  } else {
-    actualResult = GenerateLambdaFieldCall(builder, fun, nomRecord, varargs,
+    break;
+  case DispatchTargetKind::Field:
+    actualResult = GenerateFieldLambdaCall(builder, fun, nomRecord, varargs,
                                            callTag, target);
+    break;
+  case DispatchTargetKind::DictField:
+    actualResult = GenerateDictLambdaCall(builder, fun, varargs, callTag);
+    break;
   }
 
   // Return in the interface method's representation as NomInterfaceCallTag does
