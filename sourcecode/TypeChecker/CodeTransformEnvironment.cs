@@ -164,6 +164,23 @@ namespace Nom.TypeChecker
         IOptional<IVariableReference> this[Parser.Identifier ident] { get; }
         ITypeCheckLookup<Language.IType, Language.ITypeArgument> Context { get; }
         IOptional<IVariableReference> GetFieldAccessVariable(IExprTransformResult value, Parser.Identifier ident);
+        /// <summary>
+        /// The field ident of `this`, for `this.ident`, where this environment can reach the fields of
+        /// `this` itself (a class method reads them from its receiver, a record method loads them by
+        /// index). Unlike the indexer, it never gives a local variable or a variable of an enclosing scope.
+        /// Empty where the environment has no such access (a record field initializer, a lambda around a
+        /// record's `this`) or `this` has no such field: `this.ident` is then a field access on the value
+        /// of `this`, like `dis.ident`
+        /// </summary>
+        IOptional<IVariableReference> GetThisField(Parser.Identifier ident);
+        /// <summary>
+        /// The name under which this environment finds the receiver of the enclosing method: the object
+        /// whose members a plain name can mean, and which the field references of the enclosing scope
+        /// read. It is "this", except in a record field initializer that runs after the construction and
+        /// in the lambdas inside it: there `this` is the new record, and the receiver of the enclosing
+        /// method has a hidden name (StructAssignmentTransformEnvironment.EnclosingThisName)
+        /// </summary>
+        string ImplicitThisName { get; }
         IOptional<IVariableReference> GetStaticFieldAccessVariable(IParamRef<INamespaceSpec, Language.IType> ns, Parser.Identifier ident);
         IOptional<ICallableReference> GetStaticMethod(IParamRef<INamespaceSpec, Language.IType> ns, IArgIdentifier<Parser.Identifier, Language.IType> method, IEnumerable<Language.IType> argTypes);
         IOptional<ICallableReference> GetMethod(IExprTransformResult value, IArgIdentifier<Parser.Identifier, Language.IType> method, IEnumerable<Language.IType> argTypes);
@@ -421,6 +438,8 @@ namespace Nom.TypeChecker
         public abstract IRegister CreateRegister();
         public abstract IOptional<ICallableReference> GetConstructor(IParamRef<IClassSpec, Language.IType> cls, IEnumerable<Language.IType> argTypes);
         public abstract IOptional<IVariableReference> GetFieldAccessVariable(IExprTransformResult value, Identifier ident);
+        public virtual IOptional<IVariableReference> GetThisField(Identifier ident) => Optional<IVariableReference>.Empty;
+        public virtual string ImplicitThisName => "this";
         public abstract IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes);
         public abstract IOptional<ICallableReference> GetMethod(IExprTransformResult value, IArgIdentifier<Identifier, Language.IType> method, IEnumerable<Language.IType> argTypes);
         public abstract IOptional<IVariableReference> GetStaticFieldAccessVariable(IParamRef<INamespaceSpec, Language.IType> ns, Identifier ident);
@@ -550,13 +569,18 @@ namespace Nom.TypeChecker
 
         internal class CheckedThisFieldReference : IInstanceFieldReference
         {
-            public CheckedThisFieldReference(Identifier identifier, IFieldSpec fieldSpec)
+            //thisName: the name of the receiver in the environments that use the reference. It is not
+            //"this" for a field of the enclosing object inside a record field initializer (see
+            //ICodeTransformEnvironment.ImplicitThisName)
+            public CheckedThisFieldReference(Identifier identifier, IFieldSpec fieldSpec, string thisName = "this")
             {
                 Identifier = identifier;
                 FieldSpec = fieldSpec;
+                ThisName = thisName;
             }
 
             public IFieldSpec FieldSpec { get; }
+            public string ThisName { get; }
             public IInstanceFieldReference OptimisticVersion => throw new NotImplementedException();
 
             public Identifier Identifier { get; }
@@ -569,14 +593,14 @@ namespace Nom.TypeChecker
 
             public IExprTransformResult GenerateReadAccess(ICodeTransformEnvironment env)
             {
-                IExprTransformResult thisexpr = env[new Identifier("this", Identifier.Locs)].Elem.GenerateReadAccess(env);
+                IExprTransformResult thisexpr = env[new Identifier(ThisName, Identifier.Locs)].Elem.GenerateReadAccess(env);
                 ReadInstanceFieldInstruction ri = new ReadInstanceFieldInstruction(FieldSpec, thisexpr.Register, env.CreateRegister());
                 return new ExprTransformResult(Type, ri.Register, thisexpr.Snoc(ri));
             }
 
             public IStmtTransformResult GenerateWriteAccess(IExprTransformResult value, ICodeTransformEnvironment env)
             {
-                IExprTransformResult thisexpr = env[new Identifier("this", Identifier.Locs)].Elem.GenerateReadAccess(env);
+                IExprTransformResult thisexpr = env[new Identifier(ThisName, Identifier.Locs)].Elem.GenerateReadAccess(env);
                 IExprTransformResult actualValue = value.EnsureType(Type, env);
                 IRegister writeReg = actualValue.Register;
                 List<IInstruction> instructions = new List<IInstruction>(thisexpr.Concat(actualValue));
@@ -839,6 +863,7 @@ namespace Nom.TypeChecker
         }
 
         public override IOptional<IVariableReference> this[Identifier ident] => base[ident].Coalesce(() => FindField(ident));
+        public override IOptional<IVariableReference> GetThisField(Identifier ident) => FindField(ident);
         protected abstract IOptional<IVariableReference> FindField(Identifier ident);
         protected virtual IOptional<IVariableReference> FindStaticField(Identifier ident)
         {
@@ -951,6 +976,13 @@ namespace Nom.TypeChecker
         {
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
+
+        virtual public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            return ParentEnv.GetThisField(ident);
+        }
+
+        virtual public string ImplicitThisName => ParentEnv.ImplicitThisName;
 
         virtual public IOptional<ICallableReference> GetMethod(IExprTransformResult value, IArgIdentifier<Identifier, Language.IType> method, IEnumerable<Language.IType> argTypes)
         {
@@ -1175,6 +1207,13 @@ namespace Nom.TypeChecker
         {
             return Parent.GetFieldAccessVariable(value, ident);
         }
+
+        public override IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            return Parent.GetThisField(ident);
+        }
+
+        public override string ImplicitThisName => Parent.ImplicitThisName;
 
         public override IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes)
         {

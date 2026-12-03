@@ -248,10 +248,10 @@ namespace Nom.TypeChecker
                 },
                 etr =>
                 {
-                    IOptional<IVariableReference> ret = env[stmt.Variable];
+                    IOptional<IVariableReference> ret = GetThisFieldVariable(env, etr, stmt.Variable);
                     if (!ret.HasElem)
                     {
-                        throw new TypeCheckException("Field or local variable $0 does not exist", stmt.Variable);
+                        throw new TypeCheckException("Field $0 does not exist", stmt.Variable);
                     }
                     return ret.Elem;
                 });
@@ -651,10 +651,31 @@ namespace Nom.TypeChecker
                     }
                     return sfr.Elem.GenerateReadAccess(env);
                 },
-                etr => expr.Identifier.Arguments.Count() == 0 ? env[expr.Identifier.Name].Elem.GenerateReadAccess(env) : throw new NotImplementedException()));
+                etr =>
+                {
+                    if (expr.Identifier.Arguments.Count() != 0)
+                    {
+                        throw new NotImplementedException();
+                    }
+                    IOptional<IVariableReference> field = GetThisFieldVariable(env, etr, expr.Identifier.Name);
+                    if (!field.HasElem)
+                    {
+                        throw new TypeCheckException("$0 does not have a field named $1", etr.Type, expr.Identifier.Name);
+                    }
+                    return field.Elem.GenerateReadAccess(env);
+                }));
             expr.TypeAnnotation = ret.Type.GetParserType();
             return ret;
         };
+
+        //the field ident of `this`, for this.ident: the environment's own reference to it where it has
+        //one (a class method reads its receiver, a record method loads the field by index), otherwise
+        //a field access on the value of this, as for dis.ident. It is never a local variable or a
+        //variable of the scope around a record, which the plain name ident can mean
+        private static IOptional<IVariableReference> GetThisFieldVariable(ICodeTransformEnvironment env, IExprTransformResult thisValue, Identifier ident)
+        {
+            return env.GetThisField(ident).Coalesce(() => env.GetFieldAccessVariable(thisValue, ident));
+        }
 
         public Func<InstanceExpr, ICodeTransformEnvironment, IExprTransformResult> VisitInstanceExpr => throw new NotImplementedException();
 
@@ -1314,10 +1335,10 @@ namespace Nom.TypeChecker
                         {
                             throw new TypeCheckException("Type variables in member accesses are only allowed in method calls (@0)", expr.Identifier);
                         }
-                        IOptional<IVariableReference> varref = env[expr.Identifier.Name];
+                        IOptional<IVariableReference> varref = GetThisFieldVariable(env, etr, expr.Identifier.Name);
                         if (!varref.HasElem)
                         {
-                            throw new TypeCheckException("Current context does not have a field or variable named $0", expr.Identifier.Name);
+                            throw new TypeCheckException("$0 does not have a field named $1", etr.Type, expr.Identifier.Name);
                         }
                         return env.ValueResultHandler(varref.Elem.GenerateReadAccess(env));
                     }
@@ -1461,7 +1482,7 @@ namespace Nom.TypeChecker
                     },
                     etr =>
                     {
-                        IOptional<ICallableReference> callableRef = env.GetMethod(etr, expr.Identifier.TransformArg(t => t.TransformType(env.Context)), env.Arguments.Select(arg => arg.Type)).Coalesce(() => (env[expr.Identifier.Name].Join(fav => env.AsCallable(fav.GenerateReadAccess(env), env.Arguments.Select(arg => arg.Type)))));
+                        IOptional<ICallableReference> callableRef = env.GetMethod(etr, expr.Identifier.TransformArg(t => t.TransformType(env.Context)), env.Arguments.Select(arg => arg.Type)).Coalesce(() => (GetThisFieldVariable(env, etr, expr.Identifier.Name).Join(fav => env.AsCallable(fav.GenerateReadAccess(env), env.Arguments.Select(arg => arg.Type)))));
                         if (callableRef.HasElem)
                         {
                             return callableRef.Elem.GenerateCall(env.Arguments, env);

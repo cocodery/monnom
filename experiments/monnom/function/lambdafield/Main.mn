@@ -1,5 +1,136 @@
+interface IScale
+{
+	fun Scale(Int k) : Int;
+}
+
+# a class with a field named like the field of the records in TestThisInRecord
+class Holder
+{
+	public Int mix;
+	# this.mix is the field, mix is the parameter
+	public constructor(Int mix) { this.mix = mix; }
+
+	# also inside an instance method, this in a field initializer is the new
+	# record, not the Holder. A plain name still belongs to the method's scope,
+	# so mix alone is the Holder's field
+	public fun MakeRecord() : dyn
+	{
+		return new (Int mix = 2, Int outer = mix, Int copy = this.mix, Scale = k => k * this.mix){};
+	}
+
+	public fun Twice(Int k) : Int { return k * 1000; }
+
+	# the same in a lambda field that also uses this: the plain names mix and
+	# Twice are the Holder's, this.mix and this.Twice are the record's
+	public fun MakeMixedNames() : dyn
+	{
+		return new (Int mix = 2,
+			Scale = k => k * mix + this.mix,
+			Both = k => Twice(k) + this.Twice(k),
+			Bump = () => { mix = mix + 1; return mix + this.mix; } : dyn)
+		{
+			fun Twice(dyn k) : dyn { return k * 2; }
+		};
+	}
+
+	# this.mix is the field, although a local variable has the same name
+	public fun Shadowed() : Int
+	{
+		Int mix = 5;
+		return this.mix;
+	}
+}
+
 class Main
 {
+	# prints a line that run-function.sh checks: got and want must be equal
+	public static fun Check(String name, dyn got, dyn want) : Void
+	{
+		name.Print();
+		": COMPARE ".Print();
+		got.ToString().Print();
+		"|".Print();
+		want.ToString().Print();
+		"\n".Print();
+	}
+
+	# In a record's field initializer, this and dis are the new record, also
+	# inside a lambda. Every other name there belongs to the enclosing scope.
+	# this.x is always the field x of this, never a variable named x.
+	public static fun TestThisInRecord() : Void
+	{
+		# a lambda field reads another field of its record through this
+		dyn r = new (Int mix = 2, Scale = k => k * this.mix){};
+		Check("lambda field reads this.mix", r.Scale(4), 8);
+		# it holds the record, not a copy of mix, so it sees a later write
+		r.mix = 5;
+		Check("lambda field reads the new mix", r.Scale(4), 20);
+		# the same through an interface: the second call uses the IMT entry
+		# with --trans
+		IScale i = r;
+		Check("interface call", i.Scale(4), 20);
+		Check("second interface call", i.Scale(3), 15);
+
+		# an initializer without a lambda. dis is this with the type dyn
+		dyn c = new (Int mix = 2, Int viaThis = this.mix + 1, Int viaDis = dis.mix + 2){};
+		Check("initializer reads this.mix", c.viaThis, 3);
+		Check("initializer reads dis.mix", c.viaDis, 4);
+
+		# a lambda field writes a field through this
+		dyn b = new (Int mix = 2, Bump = () => { this.mix = this.mix + 10; return this.mix; } : dyn){};
+		Check("lambda field writes this.mix", b.Bump(), 12);
+		Check("the write is in the record", b.mix, 12);
+
+		# a lambda inside a lambda field
+		dyn n = new (Int mix = 2, Scale = k => { dyn f = j => j * this.mix; return f(k); } : dyn){};
+		Check("nested lambda reads this.mix", n.Scale(4), 8);
+
+		# this alone is the record
+		dyn s = new (Int mix = 2, Self = () => this){};
+		Check("lambda field returns this", s.Self().mix, 2);
+
+		# a record built in an instance method of a class with its own mix
+		Holder h = new Holder(100);
+		dyn hr = h.MakeRecord();
+		Check("in an instance method, mix alone", hr.outer, 100);
+		Check("in an instance method, this.mix", hr.copy, 2);
+		Check("in an instance method, lambda field", hr.Scale(4), 8);
+
+		# plain names in a lambda field that also uses this are the Holder's
+		Holder h2 = new Holder(100);
+		dyn hm = h2.MakeMixedNames();
+		Check("lambda field with mix and this.mix", hm.Scale(4), 402);
+		Check("lambda field with Twice and this.Twice", hm.Both(4), 4008);
+		Check("lambda field writes the mix of the Holder", hm.Bump(), 103);
+		Check("the write is in the Holder", h2.mix, 101);
+		Check("and not in the record", hm.mix, 2);
+
+		# a record built in a record method: mix alone is the outer record's
+		dyn o = new (Int mix = 2)
+		{
+			fun Make() : dyn { return new (Int own = 7, Scale = k => k * mix + this.own){}; }
+		};
+		Check("record built in a record method", o.Make().Scale(4), 15);
+
+		# record methods: this.x is the field although a local variable is
+		# named x, and a field added later is found too
+		dyn m = new (Int mix = 2)
+		{
+			fun Scaler() : dyn { return k => k * this.mix; }
+			fun Shadowed() : dyn { dyn mix = 5; return this.mix; }
+			fun Extra() : dyn { return this.extra; }
+		};
+		Check("lambda in a record method", m.Scaler()(4), 8);
+		Check("record method with a local mix", m.Shadowed(), 2);
+		m.extra = 9;
+		Check("record method reads an added field", m.Extra(), 9);
+
+		# the same rule in a class
+		Check("class method with a local mix", h.Shadowed(), 100);
+		Check("constructor with a parameter mix", h.mix, 100);
+		" Done for this in records\n".Print();
+	}
+
 	public static fun Main() : Void
 	{
 		# support lambda field and function co-exists when declare
@@ -51,5 +182,7 @@ class Main
 
 		# As for the reason I think because normal field
 		# and dictionary field are stored in different part
+
+		TestThisInRecord();
 	}
 }

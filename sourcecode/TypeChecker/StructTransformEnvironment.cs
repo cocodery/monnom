@@ -386,6 +386,22 @@ namespace Nom.TypeChecker
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
 
+        public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            //this is the record in its methods: only the fields it declares, loaded by index, and not
+            //the variables it captures from the enclosing scope, which the indexer also keeps in fields.
+            //A field it does not declare is left to a dynamic access, which finds a field that was added
+            //to the record later
+            var field = structdef.Fields.FirstOrDefault(fd => fd.Name == ident.Name && !(fd is CaptureField));
+            if (field == null)
+            {
+                return Optional<IVariableReference>.Empty;
+            }
+            return new StructFieldReference(ident, field).InjectOptional();
+        }
+
+        public string ImplicitThisName => "this";
+
         public IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes)
         {
             //the record method has already tried its locals, the record's fields and the variables the
@@ -677,6 +693,14 @@ namespace Nom.TypeChecker
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
 
+        public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            //the record's fields are not in scope while its arguments are computed
+            return Optional<IVariableReference>.Empty;
+        }
+
+        public string ImplicitThisName => "this";
+
         public IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes)
         {
             return ParentEnv.GetLocalCallable(callableName, argTypes);
@@ -810,6 +834,14 @@ namespace Nom.TypeChecker
         {
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
+
+        public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            //skips the method's parameters and local variables
+            return ParentEnv.GetThisField(ident);
+        }
+
+        public string ImplicitThisName => "this";
 
         public IOptional<IVariableReference> GetStaticFieldAccessVariable(IParamRef<INamespaceSpec, Language.IType> ns, Identifier ident)
         {
@@ -992,6 +1024,10 @@ namespace Nom.TypeChecker
                 {
                     return new LocalVariableRef(ident, disVar).InjectOptional();
                 }
+                else if (ident.Name == EnclosingThisName)
+                {
+                    return ParentEnv[new Identifier(ParentEnv.ImplicitThisName, ident.Locs)];
+                }
                 else
                 {
                     return ParentEnv[ident];
@@ -1069,6 +1105,21 @@ namespace Nom.TypeChecker
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
 
+        public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            //this is the new record here, but every other name belongs to the enclosing scope, whose
+            //this is another object (or missing), so the parent must not be asked: this.x is a field
+            //access on the record
+            return Optional<IVariableReference>.Empty;
+        }
+
+        //this and dis are the new record here, so the receiver of the enclosing method, which the
+        //references of the enclosing scope read, needs another name. A lambda in the initializer
+        //captures it under this name, next to the record, and uses it for the plain names that mean
+        //members of the enclosing object. The name cannot be written in a program
+        public const string EnclosingThisName = "this$enclosing";
+        public string ImplicitThisName => EnclosingThisName;
+
         public IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes)
         {
             return ParentEnv.GetLocalCallable(callableName, argTypes);
@@ -1083,6 +1134,10 @@ namespace Nom.TypeChecker
             else if (name == "dis")
             {
                 return disVar.InjectOptional();
+            }
+            else if (name == EnclosingThisName)
+            {
+                return ParentEnv.GetLocalVariable(ParentEnv.ImplicitThisName);
             }
             else
             {

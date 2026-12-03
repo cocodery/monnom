@@ -119,7 +119,9 @@ namespace Nom.TypeChecker
 
                 if (outer.HasElem && outer.Elem is CheckedFieldReference refr && !refr.Receiver.Any())
                 {
-                    IVariableReference thisField = new ATopLevelCodeTransformEnvironment.CheckedThisFieldReference(ident, refr.FieldSpec);
+                    // a field of the receiver of the enclosing method, which this lambda captures under
+                    // ImplicitThisName
+                    IVariableReference thisField = new ATopLevelCodeTransformEnvironment.CheckedThisFieldReference(ident, refr.FieldSpec, ImplicitThisName);
                     return thisField.InjectOptional();
                 }
 
@@ -133,10 +135,10 @@ namespace Nom.TypeChecker
                     return new LambdaFieldReference(ident, fs).InjectOptional();
                 }
 
-                if (outer.HasElem && outer.Elem is IInstanceFieldReference && this[new Identifier("this", ident.Locs)].HasElem)
+                if (outer.HasElem && outer.Elem is IInstanceFieldReference && this[new Identifier(ImplicitThisName, ident.Locs)].HasElem)
                 {   // this block resolve mutable captured field for the enclosing object
                     // a general way for this to read fields
-                    IVariableReference thisField = new ThisRelativeFieldReference(ident, outer.Elem.Type);
+                    IVariableReference thisField = new ThisRelativeFieldReference(ident, outer.Elem.Type, ImplicitThisName);
                     return thisField.InjectOptional();
                 }
                 return outer;
@@ -175,11 +177,15 @@ namespace Nom.TypeChecker
 
         private class ThisRelativeFieldReference : IVariableReference
         {
-            public ThisRelativeFieldReference(Identifier ident, Language.IType type)
+            // thisName: the name of the object that has the field, in the environments that use the
+            // reference (ICodeTransformEnvironment.ImplicitThisName)
+            public ThisRelativeFieldReference(Identifier ident, Language.IType type, string thisName)
             {
                 Identifier = ident;
                 Type = type;
+                ThisName = thisName;
             }
+            public string ThisName { get; }
             public Identifier Identifier { get; }
             public Language.IType Type { get; }
             public bool IsReadOnly => false;
@@ -187,7 +193,7 @@ namespace Nom.TypeChecker
 
             private IVariableReference FieldOfThis(ICodeTransformEnvironment env, out IExprTransformResult thisexpr)
             {
-                thisexpr = env[new Identifier("this", Identifier.Locs)].Elem.GenerateReadAccess(env);
+                thisexpr = env[new Identifier(ThisName, Identifier.Locs)].Elem.GenerateReadAccess(env);
                 var field = env.GetFieldAccessVariable(thisexpr, Identifier);
                 if (!field.HasElem)
                 {
@@ -278,6 +284,28 @@ namespace Nom.TypeChecker
             return ParentEnv.GetFieldAccessVariable(value, ident);
         }
 
+        // the lambda captures the receiver of the enclosing method under the name its parent uses
+        public string ImplicitThisName => ParentEnv.ImplicitThisName;
+
+        public IOptional<IVariableReference> GetThisField(Identifier ident)
+        {
+            // this in a lambda is the captured this of the enclosing scope, so it has the fields the
+            // parent finds. The parent's reference reads the parent's frame, though (as in the
+            // indexer): a class field becomes a reference that reads this in the frame that uses it,
+            // and a static field has no receiver. Anything else (a record field, an expando field) is
+            // left to a field access on the captured this
+            var outer = ParentEnv.GetThisField(ident);
+            if (outer.HasElem && outer.Elem is CheckedFieldReference refr && !refr.Receiver.Any())
+            {
+                return new ATopLevelCodeTransformEnvironment.CheckedThisFieldReference(ident, refr.FieldSpec).InjectOptional();
+            }
+            if (outer.HasElem && (outer.Elem is ATopLevelCodeTransformEnvironment.CheckedThisFieldReference || outer.Elem is ATopLevelCodeTransformEnvironment.StaticFieldReference))
+            {
+                return outer;
+            }
+            return Optional<IVariableReference>.Empty;
+        }
+
         public IOptional<ICallableReference> GetLocalCallable(IArgIdentifier<Identifier, Language.IType> callableName, IEnumerable<Language.IType> argTypes)
         {
             // the same order as in a method, but every access is made from this frame
@@ -293,8 +321,10 @@ namespace Nom.TypeChecker
                     return lc;
                 }
             }
-            // a method of the enclosing object, called on the captured this
-            var thisVar = this[new Identifier("this", callableName.Name.Locs)];
+            // a method of the enclosing object, called on the captured receiver of the enclosing
+            // method. In a record field initializer that is not `this`, which is the new record: a
+            // plain name never means a member of that record
+            var thisVar = this[new Identifier(ImplicitThisName, callableName.Name.Locs)];
             if (thisVar.HasElem)
             {
                 var method = GetMethod(thisVar.Elem.GenerateReadAccess(this), callableName, argTypes);
