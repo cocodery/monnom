@@ -311,6 +311,23 @@ void NomLambda::PreprocessInheritance() const {
   }
 }
 
+static Function *GetWrongArityFunction(llvm::Module &mod) {
+  static const char *name = "MONNOM_RT_LAMBDA_WRONG_ARITY";
+  Function *fun = mod.getFunction(name);
+  if (fun == nullptr) {
+    fun =
+        Function::Create(GetIMTFunctionType(),
+                         GlobalValue::LinkageTypes::InternalLinkage, name, mod);
+    fun->setCallingConv(NOMCC);
+    fun->addFnAttr(Attribute::NoInline);
+    NomBuilder builder;
+    auto block = BasicBlock::Create(LLVMCONTEXT, "start", fun);
+    RTOutput_Fail::MakeBlockFailOutputBlock(
+        builder, "Invoked lambda with wrong arity!", block);
+  }
+  return fun;
+}
+
 // Inherited via NomCallable
 
 Function *NomLambdaBody::createLLVMElement(
@@ -405,6 +422,24 @@ Function *NomLambdaBody::createLLVMElement(
   }
 
   builder->SetInsertPoint(mismatchBlock);
+  BasicBlock *wrongArityBlock =
+      BasicBlock::Create(LLVMCONTEXT, "wrongArity", fun);
+  BasicBlock *interfaceCallTagBlock =
+      BasicBlock::Create(LLVMCONTEXT, "interfaceCallTag", fun);
+  auto isLambdaCallTag = builder->CreateTrunc(
+      builder->CreatePtrToInt(callTag, numtype(intptr_t)), inttype(1));
+  builder->CreateCondBr(isLambdaCallTag, wrongArityBlock, interfaceCallTagBlock,
+                        GetLikelySecondBranchMetadata());
+
+  builder->SetInsertPoint(wrongArityBlock);
+  auto failCall =
+      builder->CreateCall(GetIMTFunctionType(), GetWrongArityFunction(mod),
+                          ArrayRef<Value *>(argsarr, funparamcount));
+  failCall->setCallingConv(NOMCC);
+  failCall->setTailCallKind(CallInst::TailCallKind::TCK_MustTail);
+  builder->CreateRet(failCall);
+
+  builder->SetInsertPoint(interfaceCallTagBlock);
   argsarr[0] = builder->CreatePointerCast(fun, POINTERTYPE);
   auto tailCall = builder->CreateCall(
       GetIMTFunctionType(),

@@ -5,6 +5,8 @@
     "CMAKE_C_COMPILER": "clang-12",
     "CMAKE_CXX_COMPILER": "clang++-12",
   },
+  "cmake.configureOnOpen": false,
+  "cmake.automaticReconfigure": false,
   "cmake.defaultVariants": {
     "buildType": {
       "default": "release",
